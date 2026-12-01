@@ -1,0 +1,159 @@
+name: FlowDesk Windows build (build-only)
+
+# BUILD ONLY: no secrets, no signing, no release/publish step. UNRUN: derived from the x86_64 branch of
+# `build-for-windows-flutter` in flutter-build.yml at commit 95cca3f; keep the two in sync.
+# Produces the packer exe (`rustdesk-<version>-x86_64.exe`) as the workflow artifact `flowdesk-windows-x64-packer`.
+# For a TEST build pass a TEST public key as `anchor_spki_b64`; never a production key from a dispatch.
+on:
+  push:
+    # TEMPORARY test trigger (approved for one Windows test build): this exact branch and this file only.
+    # Remove it in a follow-up change once the test build has been collected.
+    branches: [claude/adoring-maxwell-xxolsu]
+    paths: [.github/workflows/flowdesk-windows-build.yml]
+  workflow_dispatch:
+    inputs:
+      anchor_spki_b64:
+        description: "Ed25519 public key (SPKI DER, base64) to compile in as the trust anchor. Empty = updates disabled."
+        required: false
+        default: ""
+      channel:
+        type: choice
+        options: [stable, beta]
+        default: beta
+      manifest_url:
+        description: "https://poshakerp.top/downloads/... manifest URL to compile in. Empty = updates disabled."
+        required: false
+        default: ""
+  workflow_call:
+    inputs:
+      anchor_spki_b64: { type: string, default: "" }
+      channel: { type: string, default: stable }
+      manifest_url: { type: string, default: "" }
+
+permissions:
+  contents: read
+
+env:
+  SCITER_RUST_VERSION: "1.75"
+  LLVM_VERSION: "15.0.6"
+  FLUTTER_VERSION: "3.24.5"
+  VCPKG_BINARY_SOURCES: "clear;x-gha,readwrite"
+  VCPKG_COMMIT_ID: "9e593bb18ea69cc5095e012465dcd675a822ed0d"
+  FLODESK_UPDATE_CHANNEL: ${{ inputs.channel }}
+  FLODESK_UPDATE_MANIFEST_URL: ${{ inputs.manifest_url }}
+
+jobs:
+  generate-bridge:
+    uses: ./.github/workflows/bridge.yml
+
+  topmost-window:
+    uses: ./.github/workflows/third-party-RustDeskTempTopMostWindow.yml
+    with:
+      upload-artifact: true
+      target: windows-2022
+      configuration: Release
+      platform: x64
+      target_version: Windows10
+
+  build:
+    needs: [generate-bridge, topmost-window]
+    runs-on: windows-2022
+    steps:
+      - name: Export GitHub Actions cache environment variables
+        uses: actions/github-script@d7906e4ad0b1822421a7e6a35d5ca353c962f410 # v6
+        with:
+          script: |
+            core.exportVariable('ACTIONS_CACHE_URL', process.env.ACTIONS_CACHE_URL || '');
+            core.exportVariable('ACTIONS_RUNTIME_TOKEN', process.env.ACTIONS_RUNTIME_TOKEN || '');
+
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Fail on an empty-anchor build that claims a manifest URL
+        shell: bash
+        run: |
+          if [ -n "${{ inputs.manifest_url }}" ] && [ -z "${{ inputs.anchor_spki_b64 }}" ]; then echo "manifest_url without anchor"; exit 1; fi
+          echo "FLODESK_UPDATE_ANCHORS=${{ inputs.anchor_spki_b64 != '' && format('flodesk:{0}:{1}', inputs.channel, inputs.anchor_spki_b64) || '' }}" >> "$GITHUB_ENV"
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: bridge-artifact
+          path: ./
+
+      - uses: KyleMayes/install-llvm-action@ebc0426251bc40c7cd31162802432c68818ab8f0 # v2.0.9
+        with:
+          version: ${{ env.LLVM_VERSION }}
+
+      - uses: subosito/flutter-action@2783a3f08e1baf891508463f8c6653c258246225 # v2.12.0
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          architecture: x64
+
+      - name: Replace engine with rustdesk custom flutter engine
+        run: |
+          flutter doctor -v
+          flutter precache --windows
+          Invoke-WebRequest -Uri https://github.com/rustdesk/engine/releases/download/main/windows-x64-release.zip -OutFile windows-x64-release.zip
+          Expand-Archive -Path windows-x64-release.zip -DestinationPath windows-x64-release
+          mv -Force windows-x64-release/*  C:/hostedtoolcache/windows/flutter/stable-${{ env.FLUTTER_VERSION }}-x64/bin/cache/artifacts/engine/windows-x64-release/
+
+      - name: Patch flutter
+        shell: bash
+        run: |
+          cp .github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff $(dirname $(dirname $(which flutter)))
+          cd $(dirname $(dirname $(which flutter)))
+          git apply flutter_3.24.4_dropdown_menu_enableFilter.diff
+
+      - uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
+        with:
+          toolchain: ${{ env.SCITER_RUST_VERSION }}
+          targets: x86_64-pc-windows-msvc
+          components: "rustfmt"
+
+      - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+        with:
+          prefix-key: windows-2022
+
+      - uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2 # v11
+        with:
+          vcpkgDirectory: C:\vcpkg
+          vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
+          doNotCache: false
+
+      - name: Install vcpkg dependencies
+        env:
+          VCPKG_DEFAULT_HOST_TRIPLET: x64-windows-static
+        shell: bash
+        run: $VCPKG_ROOT/vcpkg install --triplet x64-windows-static --x-install-root="$VCPKG_ROOT/installed"
+
+      - name: Build rustdesk (FlowDesk update path)
+        run: |
+          python3 .\build.py --portable --flutter --skip-portable-pack --hwcodec --vram --flowdesk
+          mv ./flutter/build/windows/x64/runner/Release ./rustdesk
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: topmostwindow-artifacts-x64
+          path: "./rustdesk"
+
+      - name: Build self-extracted executable (unsigned)
+        shell: bash
+        run: |
+          sed -i '/dpiAware/d' res/manifest.xml
+          pushd ./libs/portable
+          pip3 install -r requirements.txt
+          python3 ./generate.py -f ../../rustdesk/ -o . -e ../../rustdesk/rustdesk.exe
+          popd
+          VERSION=$(python3 scripts/flowdesk/check_version.py | awk '{print $3}')
+          mkdir -p ./SignOutput
+          mv ./target/release/rustdesk-portable-packer.exe "./SignOutput/rustdesk-${VERSION}-x86_64.exe"
+          sha256sum ./SignOutput/*.exe
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: flowdesk-windows-x64-packer
+          path: ./SignOutput/rustdesk-*-x86_64.exe
+          if-no-files-found: error

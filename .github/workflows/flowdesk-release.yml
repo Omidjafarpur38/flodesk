@@ -1,0 +1,57 @@
+name: FlowDesk release (draft only)
+
+# Tag push builds packages (never Authenticode-signed) with NO secrets, then signs the
+# manifest in the protected `flowdesk-release` environment and attaches everything to a DRAFT release.
+# Nothing here publishes; a release manager publishes manually after the pilot (docs/flowdesk/RELEASE.md).
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+", "v[0-9]+.[0-9]+.[0-9]+-beta.[0-9]+"]
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - run: python3 -I scripts/flowdesk/check_version.py --tag "${{ github.ref_name }}"
+
+  # Build-only Windows job (flowdesk-windows-build.yml). The upstream flutter-build.yml is NOT used here:
+  # it builds every platform and its packer/publish steps need upstream signing secrets and publish a release.
+  build:
+    needs: version
+    uses: ./.github/workflows/flowdesk-windows-build.yml
+    with:
+      anchor_spki_b64: ${{ contains(github.ref_name, '-beta.') && vars.FLODESK_ANCHOR_SPKI_BETA || vars.FLODESK_ANCHOR_SPKI_STABLE }}
+      channel: ${{ contains(github.ref_name, '-beta.') && 'beta' || 'stable' }}
+      manifest_url: ${{ vars.FLODESK_MANIFEST_URL }}
+
+  package-and-sign:
+    needs: build
+    runs-on: ubuntu-22.04
+    environment: flowdesk-release # required reviewers + deployment branch/tag rule; holds the only signing secret
+    permissions:
+      contents: write # draft release upload only
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: flowdesk-windows-x64-packer
+          path: in
+      - name: Build signing tool from this exact revision
+        run: cargo build --release --locked --manifest-path libs/flowdesk_update/Cargo.toml
+      - name: Stage, sign manifest, write checksums
+        env:
+          # Only the key for this tag's channel is exposed to the step.
+          RELEASE_ED25519_PRIVATE_KEY_PEM_FLODESK_STABLE: ${{ !contains(github.ref_name, '-beta.') && secrets.RELEASE_ED25519_PRIVATE_KEY_PEM_FLODESK_STABLE || '' }}
+          RELEASE_ED25519_PRIVATE_KEY_PEM_FLODESK_BETA: ${{ contains(github.ref_name, '-beta.') && secrets.RELEASE_ED25519_PRIVATE_KEY_PEM_FLODESK_BETA || '' }}
+          PUBLIC_PEM: ${{ contains(github.ref_name, '-beta.') && vars.FLODESK_PUBLIC_PEM_BETA || vars.FLODESK_PUBLIC_PEM_STABLE }}
+          TAG: ${{ github.ref_name }}
+        run: bash scripts/flowdesk/package_release.sh
+      - name: Draft release (not published)
+        uses: softprops/action-gh-release@de2c0eb89ae2a093876385947365aca7b0e5f844 # v1
+        with:
+          draft: true
+          prerelease: ${{ contains(github.ref_name, '-beta.') }}
+          files: out/*

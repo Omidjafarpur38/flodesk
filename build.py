@@ -125,6 +125,11 @@ def make_parser():
             '' if windows or osx else ', need libva-dev.')
     )
     parser.add_argument(
+        '--flowdesk',
+        action='store_true',
+        help='Build the FlowDesk update path (cargo feature flowdesk) instead of the upstream updater.'
+    )
+    parser.add_argument(
         '--vram',
         action='store_true',
         help='Enable feature vram, only available on windows now.'
@@ -318,6 +323,8 @@ def get_features(args):
         features.append('hwcodec')
     if args.vram:
         features.append('vram')
+    if args.flowdesk:
+        features.append('flowdesk')
     if args.flutter:
         features.append('flutter')
     if args.unix_file_copy_paste:
