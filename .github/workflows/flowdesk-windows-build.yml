@@ -34,7 +34,7 @@ permissions:
   contents: read
 
 env:
-  SCITER_RUST_VERSION: "1.75"
+  SCITER_RUST_VERSION: "1.88.0"
   LLVM_VERSION: "15.0.6"
   FLUTTER_VERSION: "3.24.5"
   VCPKG_BINARY_SOURCES: "clear;x-gha,readwrite"
