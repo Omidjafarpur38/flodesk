@@ -1,4 +1,5 @@
 name: FlowDesk Windows build (build-only)
+# Test-build marker (comment only): 2026-12-07 run for the SCITER 1.88.0 test.
 
 # BUILD ONLY: no secrets, no signing, no release/publish step. UNRUN: derived from the x86_64 branch of
 # `build-for-windows-flutter` in flutter-build.yml at commit 95cca3f; keep the two in sync.
